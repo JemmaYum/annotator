@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#EDE8DF">
+    <title>Annotator</title>
+    <link rel="manifest" href="/static/manifest.json">
+    <link rel="stylesheet" href="/style.css">
+    <script src="/renderer.js" defer></script>
+    <script src="/annotations.js" defer></script>
+    <script src="/positions.js" defer></script>
+    <script src="/connectors.js" defer></script>
+    <script src="/scroll.js" defer></script>
+    <script src="/views.js" defer></script>
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <nav class="topbar">
+      <div class="brand">
+        <button class="tool-name" id="homeBtn" type="button">Annotator</button>
+        <span class="current-title" id="currentTitle">文件管理</span>
+      </div>
+      <div class="nav-actions">
+        <button class="btn outline" id="filesBtn" type="button">文件</button>
+        <button class="btn primary" id="exportBtn" type="button" disabled>导出</button>
+      </div>
+    </nav>
+
+    <main id="app" class="app-shell"></main>
+    <svg class="connector-layer hidden" id="connectorLayer" aria-hidden="true"></svg>
+    <div id="scrollbar-track" class="hidden" aria-hidden="true">
+      <div id="scrollbar-thumb"></div>
+    </div>
+
+    <div id="selectionPopover" class="selection-popover hidden" aria-hidden="true">
+      <div class="popover-strip" id="popoverStrip"></div>
+      <textarea id="selectionContent" placeholder="写下批注..."></textarea>
+      <div class="popover-actions">
+        <span>Ctrl+Enter 提交 · Enter 换行</span>
+        <button class="btn primary small" id="submitSelection" type="button">提交</button>
+      </div>
+    </div>
+  </body>
+</html>
