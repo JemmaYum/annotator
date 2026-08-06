@@ -26,6 +26,7 @@
       <div class="nav-actions">
         <button class="btn outline" id="settingsBtn" type="button">设置</button>
         <button class="btn primary" id="importFileBtn" type="button">导入文件</button>
+        <button class="btn primary" id="rawImportBtn" type="button">导入原始导出</button>
         <button class="btn outline" id="toggleCompletedBtn" type="button">显示已完成</button>
         <button class="btn outline" id="filesBtn" type="button">文件</button>
         <button class="btn outline hidden" id="archiveFullConversationBtn" type="button">归档整篇对话</button>
@@ -41,6 +42,8 @@
 
     <main id="app" class="app-shell"></main>
     <input id="importFileInput" type="file" accept=".jsonl,.json,.md" hidden>
+    <input id="rawClaudeInput" type="file" accept=".json" hidden>
+    <input id="rawGptInput" type="file" accept=".json" webkitdirectory directory multiple hidden>
     <svg class="connector-layer hidden" id="connectorLayer" aria-hidden="true"></svg>
     <div id="scrollbar-track" class="hidden" aria-hidden="true">
       <div id="scrollbar-thumb"></div>

@@ -1,14 +1,19 @@
+import asyncio
 from datetime import datetime
+import json
 from pathlib import Path
 import shutil
+from tempfile import TemporaryDirectory
+from typing import Any
 from uuid import uuid4
 
 import aiosqlite
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel
 
 from core.jsonl_parser import parse_jsonl_to_conversations
 from core.md_parser import parse_md_to_blocks
+from core.raw_export_merger import merge_records
 from database import DB_PATH
 
 
@@ -17,6 +22,7 @@ router = APIRouter()
 BASE_DIR = Path(__file__).resolve().parent.parent
 INBOX_DIR = BASE_DIR / "inbox"
 IMPORTED_DIR = INBOX_DIR / "imported"
+raw_import_jobs: dict[str, dict[str, Any]] = {}
 
 
 class ImportSourceRequest(BaseModel):
@@ -209,6 +215,129 @@ async def upload_source_file(request: Request, filename: str = Query(min_length=
         "source_ids": source_ids,
         "source_count": len(source_ids),
         "block_count": block_count,
+    }
+
+
+async def _run_raw_import_job(
+    job_id: str,
+    claude_file_content: bytes,
+    gpt_files: dict[str, bytes],
+) -> None:
+    job = raw_import_jobs[job_id]
+    try:
+        job["phase"] = "merging"
+        records = await asyncio.to_thread(
+            merge_records,
+            claude_file_content,
+            gpt_files,
+        )
+        job["total"] = len(records)
+
+        source_keys = {
+            (record["source"], record["conversation_id"])
+            for record in records
+        }
+        by_source: dict[str, int] = {}
+        by_role: dict[str, int] = {}
+        for record in records:
+            by_source[record["source"]] = by_source.get(record["source"], 0) + 1
+            by_role[record["role"]] = by_role.get(record["role"], 0) + 1
+        job["stats"] = {
+            "conversation_count": len(source_keys),
+            "message_count": len(records),
+            "by_source": by_source,
+            "by_role": by_role,
+        }
+
+        with TemporaryDirectory(prefix="annotator-raw-import-") as temp_dir:
+            merged_path = Path(temp_dir) / "merged.jsonl"
+            merged_path.write_text(
+                "\n".join(
+                    json.dumps(record, ensure_ascii=False)
+                    for record in records
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            job["phase"] = "importing"
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute("PRAGMA foreign_keys = ON")
+                _, block_count = await _import_jsonl(
+                    db,
+                    merged_path,
+                    datetime.now().isoformat(timespec="seconds"),
+                    source_file_path="uploaded/raw-gpt-claude-merged.jsonl",
+                )
+                await db.commit()
+
+        job["completed"] = block_count
+        job["phase"] = "done"
+        job["done"] = True
+    except Exception as exc:
+        job["phase"] = "error"
+        job["error"] = str(exc)
+        job["done"] = True
+
+
+@router.post("/api/sources/import/raw")
+async def import_raw_exports(
+    background_tasks: BackgroundTasks,
+    claude_file: UploadFile = File(...),
+    gpt_files: list[UploadFile] = File(...),
+) -> dict[str, str]:
+    claude_name = Path(claude_file.filename or "").name
+    if Path(claude_name).suffix.lower() != ".json":
+        raise HTTPException(status_code=400, detail="Claude 文件必须是 JSON")
+    if not gpt_files:
+        raise HTTPException(status_code=400, detail="请选择 GPT 导出目录")
+
+    claude_file_content = await claude_file.read()
+    if not claude_file_content:
+        raise HTTPException(status_code=400, detail="Claude 文件为空")
+
+    gpt_payload: dict[str, bytes] = {}
+    for index, upload in enumerate(gpt_files):
+        filename = upload.filename or f"gpt-{index}.json"
+        gpt_payload[filename] = await upload.read()
+    gpt_payload = {
+        filename: content
+        for filename, content in gpt_payload.items()
+        if content
+    }
+    if not gpt_payload:
+        raise HTTPException(status_code=400, detail="GPT 导出目录为空")
+
+    job_id = uuid4().hex
+    raw_import_jobs[job_id] = {
+        "phase": "uploading",
+        "total": 0,
+        "completed": 0,
+        "done": False,
+        "error": None,
+        "stats": None,
+    }
+    background_tasks.add_task(
+        _run_raw_import_job,
+        job_id,
+        claude_file_content,
+        gpt_payload,
+    )
+    return {"job_id": job_id}
+
+
+@router.get("/api/import/status/{job_id}")
+async def get_raw_import_status(job_id: str) -> dict[str, Any]:
+    job = raw_import_jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Import job not found")
+    return {
+        "phase": job["phase"],
+        "total": int(job["total"]),
+        "completed": int(job["completed"]),
+        "done": bool(job["done"]),
+        "error": job["error"],
+        "stats": job["stats"],
     }
 
 

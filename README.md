@@ -17,17 +17,20 @@ Annotator 是一个本地运行的 Markdown / JSONL 原文批注工具。它把 
 - 导出适合后续 AI 处理的 JSON
 - 调用本地 LM Studio 为批注片段或整篇对话生成 topic/tags，并在后台写入 Obsidian Markdown
 - 支持全局归档设置、增量归档、重新归档、归档进度提示和失败重试
+- 支持直接选择 Claude 原始 `conversations.json` 与 GPT 原始导出目录，后台合并后自动导入全部对话
 - 可用 `launcher.py` / `launch.bat` 以本地 app 窗口方式启动
 
 ## 今日更新（2026-08-06）
 
 - 修复 LM Studio 请求无上限导致的超时：请求固定 `max_tokens: 512`、超时 60 秒，并通过 `thinking: {"type": "disabled"}` 禁用 Qwen 思考输出。
 - 增加强制 JSON system prompt；归档请求成功、失败、耗时、quote 长度和 fallback 状态写入 `logs/archive.log`。JSON 解析失败时同时记录原始响应。
+- 归档设置支持 LM Studio、Ollama、OpenAI 和 Custom provider；云端或 Custom provider 可配置 API Key，后端仅在请求内转发，不写日志。
 - 归档设置改为全局 `localStorage` 配置：Obsidian 目录、LM Studio URL 和模型名只需设置一次。
 - 增加「归档本对话标注」和「归档整篇对话」两个后台归档入口；完成后自动隐藏对话，也可在顶部切换「显示已完成」或手动标记完成。
 - 归档 YAML 增加 `note`、`type`、`aliases` 字段；用户批注放入 `note`，正文不再生成空的 callout。
 - JSONL 支持 `text`，缺失时兼容 `text_clean`；`role` 优先决定 User/AI，兼容 `assistant`、`user`、`chatgpt`、`claude` 和 `gpt`。
 - 修复对话代码块渲染、选区高亮偏移、对话列表滚动和跨消息选取提示。
+- 增加 Claude + GPT 原始导出流水线：合并器只保留主对话链和非空 user/assistant 消息，使用 `(source, conversation_id)` 防止跨平台 ID 碰撞。
 
 ## 环境要求
 
@@ -91,7 +94,8 @@ annotator/
 ├── requirements.txt     # Python 依赖
 ├── core/
 │   ├── md_parser.py     # Markdown 切块解析
-│   └── jsonl_parser.py  # JSONL 对话分组和 turn 切块
+│   ├── jsonl_parser.py  # JSONL 对话分组和 turn 切块
+│   └── raw_export_merger.py # Claude/GPT 原始导出内存合并
 ├── routers/
 │   ├── sources.py       # inbox 列表、原文导入、原文列表
 │   ├── annotations.py   # block 查询、批注增删改、JSON 导出
@@ -133,6 +137,8 @@ data/annotator.db
 主要接口：
 
 - `POST /api/sources/import`: 直接上传并导入 Markdown / JSONL / JSON 文件
+- `POST /api/sources/import/raw`: 上传 Claude JSON 和 GPT 导出目录，创建后台合并导入任务
+- `GET /api/import/status/{job_id}`: 查询原始导入阶段、进度和统计信息
 - `GET /api/sources?offset=0&limit=50&show_completed=false`: 分页列出已导入原文
 - `DELETE /api/sources/{source_id}`: 删除 SQLite 中的对话、block 和批注，不删除原始文件
 - `GET /api/sources/{source_id}/blocks`: 获取原文 block 和对应批注树
@@ -153,10 +159,17 @@ data/annotator.db
 在顶部设置中填写一次：
 
 - Obsidian 目录
-- LM Studio URL，默认 `http://localhost:1234`
-- 模型名，默认 `qwen-7b`
+- LLM provider：LM Studio、Ollama、OpenAI 或 Custom
+- LM Studio 默认 endpoint：`http://localhost:1234/v1/chat/completions`
+- Ollama 默认 endpoint：`http://localhost:11434/v1/chat/completions`
+- OpenAI 默认 endpoint：`https://api.openai.com/v1/chat/completions`
+- Custom provider 需要填写完整 endpoint URL
+- 模型名；OpenAI 默认 `gpt-4o`，本地 LM Studio 默认 `qwen-7b`
+- OpenAI/Custom 可填写 API Key
 
-前端会把这些设置保存到 `localStorage`，应用于所有对话。后端调用 OpenAI-compatible `/v1/chat/completions`，禁用 thinking 并让本地模型根据 quote 和用户 note 生成 `topic` 和 `tags`，再写入 `{sanitized_topic}.md`。每个归档任务在后台运行，前端通过状态栏显示进度；如果 LM Studio 请求失败，仍会写出文件，`topic` 为 `待补充`、`tags` 为空，并在 `logs/archive.log` 中记录错误和原始响应。
+前端会把这些设置保存到 `localStorage`，应用于所有对话。后端调用 OpenAI-compatible chat completions endpoint，让模型根据 quote 和用户 note 生成 `topic` 和 `tags`，再写入 `{sanitized_topic}.md`。本地 Qwen 请求会禁用 thinking；云端请求不会携带该非标准参数。每个归档任务在后台运行，前端通过状态栏显示进度；如果 LLM 请求失败，仍会写出文件，`topic` 为 `待补充`、`tags` 为空，并在 `logs/archive.log` 中记录错误和原始响应，但不会记录 API Key。
+
+原始 GPT/Claude 导入使用 `python-multipart` 接收 multipart 上传。合并后的 JSONL 只写入系统临时目录，完成入库后自动清理，不会写入项目根目录或覆盖原始导出文件。
 
 归档文件的 YAML frontmatter 包含 `title`、`topic`、`tags`、`note`、`source_conversation`、`respondent`、`date`、`archived_at`、`type` 和 `aliases`。其中 `type` 和 `aliases` 默认为空，留给用户在 Obsidian 中补充；用户批注写入 `note`，正文只保留 quote 或完整对话内容。
 

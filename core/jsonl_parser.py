@@ -44,7 +44,7 @@ def _load_conversation_records(path: Path) -> list[tuple[int, dict[str, Any]]]:
 
 def parse_jsonl_to_conversations(file_path: str) -> list[dict[str, Any]]:
     path = Path(file_path)
-    conversations: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    conversations: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
 
     for line_number, item in _load_conversation_records(path):
         if not isinstance(item, dict):
@@ -57,7 +57,7 @@ def parse_jsonl_to_conversations(file_path: str) -> list[dict[str, Any]]:
         text = str(item.get("text") or item.get("text_clean") or "")
 
         conversation = conversations.setdefault(
-            conversation_id,
+            (source, conversation_id),
             {
                 "conversation_id": conversation_id,
                 "conversation_name": conversation_name,

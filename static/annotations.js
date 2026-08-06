@@ -31,19 +31,68 @@
     window.setTimeout(() => document.getElementById("appToast")?.remove(), 3600);
   }
 
+  const LLM_PROVIDER_DEFAULTS = {
+    lmstudio: {
+      endpoint: "http://localhost:1234/v1/chat/completions",
+      model: "qwen-7b",
+    },
+    ollama: {
+      endpoint: "http://localhost:11434/v1/chat/completions",
+      model: "qwen2.5:7b",
+    },
+    openai: {
+      endpoint: "https://api.openai.com/v1/chat/completions",
+      model: "gpt-4o",
+    },
+    custom: {
+      endpoint: "",
+      model: "qwen-7b",
+    },
+  };
+
+  function normalizeLegacyEndpoint(value) {
+    const endpoint = (value || "").trim().replace(/\/+$/, "");
+    if (!endpoint) return "";
+    if (endpoint.endsWith("/v1/chat/completions")) return endpoint;
+    if (endpoint.endsWith("/v1")) return `${endpoint}/chat/completions`;
+    return `${endpoint}/v1/chat/completions`;
+  }
+
   function getArchiveSettings() {
+    const provider = localStorage.getItem("annotator.llmProvider") || "lmstudio";
+    const defaults = LLM_PROVIDER_DEFAULTS[provider] || LLM_PROVIDER_DEFAULTS.lmstudio;
+    const savedEndpoint = localStorage.getItem("annotator.llmEndpoint");
+    const legacyEndpoint = localStorage.getItem("annotator.lmstudioUrl");
     return {
       obsidianDir: localStorage.getItem("annotator.obsidianDir") || "",
-      lmstudioUrl: localStorage.getItem("annotator.lmstudioUrl") || "http://localhost:1234",
-      modelName: localStorage.getItem("annotator.modelName") || "qwen-7b",
+      provider: LLM_PROVIDER_DEFAULTS[provider] ? provider : "lmstudio",
+      endpoint: savedEndpoint
+        || (provider === "lmstudio" && legacyEndpoint
+          ? normalizeLegacyEndpoint(legacyEndpoint)
+          : defaults.endpoint),
+      apiKey: localStorage.getItem("annotator.llmApiKey") || "",
+      modelName: localStorage.getItem("annotator.modelName") || defaults.model,
     };
+  }
+
+  function updateProviderFields(provider) {
+    const customEndpointField = document.getElementById("settingsCustomEndpointField");
+    const apiKeyField = document.getElementById("settingsApiKeyField");
+    const endpointInput = document.getElementById("settingsCustomEndpoint");
+    const isCustom = provider === "custom";
+    const isCloud = provider === "openai" || isCustom;
+    customEndpointField?.classList.toggle("hidden", !isCustom);
+    apiKeyField?.classList.toggle("hidden", !isCloud);
+    if (isCustom && endpointInput && !endpointInput.value.trim()) {
+      endpointInput.value = LLM_PROVIDER_DEFAULTS.custom.endpoint;
+    }
   }
 
   function showSettingsModal() {
     const { escapeHtml } = window.AppUtils;
     document.getElementById("settingsOverlay")?.remove();
 
-    const { obsidianDir, lmstudioUrl, modelName } = getArchiveSettings();
+    const { obsidianDir, provider, endpoint, apiKey, modelName } = getArchiveSettings();
 
     document.body.insertAdjacentHTML("beforeend", `
       <section class="modal-backdrop" id="settingsOverlay" aria-modal="true" role="dialog">
@@ -54,8 +103,21 @@
             <input id="settingsObsidianDir" type="text" value="${escapeHtml(obsidianDir)}" placeholder="G:\\notes\\Inbox">
           </label>
           <label>
-            <span>LM Studio URL</span>
-            <input id="settingsLmstudioUrl" type="text" value="${escapeHtml(lmstudioUrl)}">
+            <span>LLM 提供商</span>
+            <select id="settingsProvider">
+              <option value="lmstudio" ${provider === "lmstudio" ? "selected" : ""}>LM Studio（本地）</option>
+              <option value="ollama" ${provider === "ollama" ? "selected" : ""}>Ollama（本地）</option>
+              <option value="openai" ${provider === "openai" ? "selected" : ""}>OpenAI</option>
+              <option value="custom" ${provider === "custom" ? "selected" : ""}>Custom</option>
+            </select>
+          </label>
+          <label id="settingsCustomEndpointField" class="${provider === "custom" ? "" : "hidden"}">
+            <span>完整 Endpoint URL</span>
+            <input id="settingsCustomEndpoint" type="url" value="${escapeHtml(endpoint)}" placeholder="https://example.com/v1/chat/completions">
+          </label>
+          <label id="settingsApiKeyField" class="${provider === "openai" || provider === "custom" ? "" : "hidden"}">
+            <span>API Key</span>
+            <input id="settingsApiKey" type="password" value="${escapeHtml(apiKey)}" autocomplete="off" placeholder="不会写入服务端日志">
           </label>
           <label>
             <span>模型名</span>
@@ -68,6 +130,15 @@
         </div>
       </section>
     `);
+    document.getElementById("settingsProvider")?.addEventListener("change", (event) => {
+      const nextProvider = event.target.value;
+      const defaults = LLM_PROVIDER_DEFAULTS[nextProvider] || LLM_PROVIDER_DEFAULTS.lmstudio;
+      const endpointInput = document.getElementById("settingsCustomEndpoint");
+      const modelInput = document.getElementById("settingsModelName");
+      if (nextProvider !== "custom" && endpointInput) endpointInput.value = defaults.endpoint;
+      if (modelInput && !modelInput.value.trim()) modelInput.value = defaults.model;
+      updateProviderFields(nextProvider);
+    });
     document.getElementById("settingsObsidianDir")?.focus();
   }
 
@@ -77,17 +148,35 @@
 
   function saveArchiveSettings() {
     const obsidianDir = document.getElementById("settingsObsidianDir")?.value.trim() || "";
-    const lmstudioUrl = document.getElementById("settingsLmstudioUrl")?.value.trim() || "http://localhost:1234";
+    const provider = document.getElementById("settingsProvider")?.value || "lmstudio";
+    const defaults = LLM_PROVIDER_DEFAULTS[provider] || LLM_PROVIDER_DEFAULTS.lmstudio;
+    const endpoint = provider === "custom"
+      ? document.getElementById("settingsCustomEndpoint")?.value.trim() || ""
+      : defaults.endpoint;
+    const apiKey = provider === "openai" || provider === "custom"
+      ? document.getElementById("settingsApiKey")?.value.trim() || ""
+      : "";
     const modelName = document.getElementById("settingsModelName")?.value.trim() || "qwen-7b";
 
     if (!obsidianDir) {
       showToast("请填写 Obsidian 目录", true);
       return false;
     }
+    if (!endpoint) {
+      showToast("请填写完整 Endpoint URL", true);
+      return false;
+    }
+    if (!modelName) {
+      showToast("请填写模型名", true);
+      return false;
+    }
 
     localStorage.setItem("annotator.obsidianDir", obsidianDir);
-    localStorage.setItem("annotator.lmstudioUrl", lmstudioUrl);
+    localStorage.setItem("annotator.llmProvider", provider);
+    localStorage.setItem("annotator.llmEndpoint", endpoint);
+    localStorage.setItem("annotator.llmApiKey", apiKey);
     localStorage.setItem("annotator.modelName", modelName);
+    if (provider === "lmstudio") localStorage.setItem("annotator.lmstudioUrl", endpoint);
     closeSettingsModal();
     showToast("归档设置已保存");
     return true;
@@ -99,11 +188,24 @@
       showSettingsModal();
       throw new Error("请先设置 Obsidian 目录");
     }
+    if (!settings.endpoint || !settings.modelName) {
+      showSettingsModal();
+      throw new Error("请先完善 LLM 归档设置");
+    }
     return settings;
   }
 
+  function archiveRequestBody(settings) {
+    return {
+      obsidian_dir: settings.obsidianDir,
+      endpoint: settings.endpoint,
+      model_name: settings.modelName,
+      api_key: settings.apiKey,
+    };
+  }
+
   async function archiveAnnotation(annotationId, { notify = true } = {}) {
-    const { obsidianDir, lmstudioUrl, modelName } = requireArchiveSettings();
+    const settings = requireArchiveSettings();
     const button = document.querySelector(
       `[data-archive="${annotationId}"], [data-rearchive="${annotationId}"]`
     );
@@ -115,11 +217,7 @@
     try {
       const result = await window.AppUtils.api(`/api/annotations/${annotationId}/archive`, {
         method: "POST",
-        body: JSON.stringify({
-          obsidian_dir: obsidianDir,
-          lmstudio_url: lmstudioUrl,
-          model_name: modelName,
-        }),
+        body: JSON.stringify(archiveRequestBody(settings)),
       });
       if (notify) showToast(`已归档：${result.filepath}`);
       return result;
@@ -165,11 +263,7 @@
     try {
       const result = await window.AppUtils.api(`/api/sources/${sourceId}/archive_full`, {
         method: "POST",
-        body: JSON.stringify({
-          obsidian_dir: settings.obsidianDir,
-          lmstudio_url: settings.lmstudioUrl,
-          model_name: settings.modelName,
-        }),
+        body: JSON.stringify(archiveRequestBody(settings)),
       });
       startArchiveStatusPolling(result.job_id, sourceId, { mode: "full", showFilepath: true });
     } catch (error) {
@@ -199,11 +293,7 @@
     try {
       const result = await window.AppUtils.api(`/api/sources/${sourceId}/archive`, {
         method: "POST",
-        body: JSON.stringify({
-          obsidian_dir: settings.obsidianDir,
-          lmstudio_url: settings.lmstudioUrl,
-          model_name: settings.modelName,
-        }),
+        body: JSON.stringify(archiveRequestBody(settings)),
       });
       startArchiveStatusPolling(result.job_id, sourceId);
     } catch (error) {

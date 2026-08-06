@@ -12,6 +12,7 @@
     const isFileManager = state.view === "files";
     state.elements.toggleCompletedBtn.classList.toggle("hidden", !isFileManager);
     state.elements.toggleCompletedBtn.textContent = state.showCompletedSources ? "隐藏已完成" : "显示已完成";
+    state.elements.rawImportBtn.disabled = Boolean(state.rawImportJobId);
     const isConversation = state.currentSource?.source_type === "jsonl";
     [
       state.elements.archiveFullConversationBtn,
@@ -294,6 +295,206 @@
     window.Annotations.showToast(`已导入：${file.name}，共 ${result.source_count} 条对话`);
   }
 
+  function rawImportPhaseLabel(phase) {
+    return {
+      uploading: "正在读取上传文件...",
+      merging: "正在合并 Claude 与 GPT 对话...",
+      importing: "正在写入对话数据库...",
+      done: "导入完成",
+      error: "导入失败",
+    }[phase] || "准备导入...";
+  }
+
+  function updateRawImportProgress(status) {
+    const phase = document.getElementById("rawImportPhase");
+    const fill = document.getElementById("rawImportProgressFill");
+    const count = document.getElementById("rawImportProgressCount");
+    const error = document.getElementById("rawImportError");
+    if (!phase || !fill || !count || !error) return;
+
+    phase.textContent = rawImportPhaseLabel(status.phase);
+    const progress = status.done
+      ? 100
+      : status.phase === "uploading"
+        ? 8
+        : status.phase === "merging"
+          ? 35
+          : status.total
+            ? 50 + (status.completed / status.total) * 45
+            : 50;
+    fill.style.width = `${Math.min(100, Math.max(0, progress))}%`;
+    count.textContent = status.total
+      ? `${status.completed} / ${status.total} 条消息`
+      : "正在统计消息...";
+    error.textContent = status.error || "";
+    error.classList.toggle("hidden", !status.error);
+  }
+
+  async function pollRawImportJob(jobId) {
+    const state = getState();
+    if (state.rawImportPollTimer) {
+      window.clearTimeout(state.rawImportPollTimer);
+      state.rawImportPollTimer = null;
+    }
+
+    try {
+      const status = await window.AppUtils.api(`/api/import/status/${jobId}`);
+      if (state.rawImportJobId !== jobId) return;
+      updateRawImportProgress(status);
+
+      if (status.done) {
+        state.rawImportPollTimer = null;
+        state.rawImportJobId = null;
+        if (status.error) {
+          document.getElementById("rawImportStartBtn")?.removeAttribute("disabled");
+          window.Annotations.showToast(`原始导出导入失败：${status.error}`, true);
+          return;
+        }
+
+        const stats = status.stats || {};
+        document.getElementById("rawImportOverlay")?.remove();
+        await showFileManager();
+        window.Annotations.showToast(
+          `已导入 Claude + GPT，共 ${stats.conversation_count || 0} 个对话，${stats.message_count || 0} 条消息`
+        );
+        return;
+      }
+
+      state.rawImportPollTimer = window.setTimeout(() => {
+        pollRawImportJob(jobId);
+      }, 600);
+    } catch (error) {
+      state.rawImportPollTimer = null;
+      state.rawImportJobId = null;
+      const message = error.message || "无法读取导入进度";
+      const errorElement = document.getElementById("rawImportError");
+      if (errorElement) {
+        errorElement.textContent = message;
+        errorElement.classList.remove("hidden");
+      }
+      document.getElementById("rawImportStartBtn")?.removeAttribute("disabled");
+      window.Annotations.showToast(message, true);
+    }
+  }
+
+  async function startRawImport() {
+    const state = getState();
+    const claudeFile = state.rawImportClaudeFile;
+    const gptFiles = state.rawImportGptFiles;
+    const startButton = document.getElementById("rawImportStartBtn");
+    const errorElement = document.getElementById("rawImportError");
+
+    if (!claudeFile || !gptFiles.length) {
+      if (errorElement) {
+        errorElement.textContent = "请选择 Claude 文件和 GPT 导出目录";
+        errorElement.classList.remove("hidden");
+      }
+      return;
+    }
+
+    startButton?.setAttribute("disabled", "disabled");
+    document.getElementById("rawImportProgress")?.classList.remove("hidden");
+    updateRawImportProgress({ phase: "uploading", total: 0, completed: 0, done: false });
+
+    try {
+      const formData = new FormData();
+      formData.append("claude_file", claudeFile, claudeFile.name);
+      gptFiles.forEach((file) => {
+        formData.append("gpt_files", file, file.webkitRelativePath || file.name);
+      });
+
+      const response = await fetch("/api/sources/import/raw", {
+        method: "POST",
+        body: formData,
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.detail || result.error || `导入失败：${response.status}`);
+      }
+
+      state.rawImportJobId = result.job_id;
+      await pollRawImportJob(result.job_id);
+    } catch (error) {
+      state.rawImportJobId = null;
+      const message = error.message || "原始导出导入失败";
+      if (errorElement) {
+        errorElement.textContent = message;
+        errorElement.classList.remove("hidden");
+      }
+      startButton?.removeAttribute("disabled");
+      window.Annotations.showToast(message, true);
+    }
+  }
+
+  function showRawImportPanel() {
+    const state = getState();
+    state.rawImportClaudeFile = null;
+    state.rawImportGptFiles = [];
+    state.elements.rawClaudeInput.value = "";
+    state.elements.rawGptInput.value = "";
+    document.getElementById("rawImportOverlay")?.remove();
+
+    document.body.insertAdjacentHTML("beforeend", `
+      <section class="modal-backdrop" id="rawImportOverlay" aria-modal="true" role="dialog">
+        <div class="archive-modal raw-import-modal">
+          <h2>导入原始导出</h2>
+          <p>选择 Claude 的 conversations.json 和 GPT 导出目录，系统会自动合并并导入。</p>
+          <div class="raw-import-picker">
+            <div class="raw-import-file-row">
+              <div>
+                <strong>Claude</strong>
+                <span class="raw-import-file-name" id="rawClaudeFileName">未选择文件</span>
+              </div>
+              <button class="btn outline small" id="pickRawClaude" type="button">选择文件</button>
+            </div>
+            <div class="raw-import-file-row">
+              <div>
+                <strong>GPT</strong>
+                <span class="raw-import-file-name" id="rawGptFileName">未选择目录</span>
+              </div>
+              <button class="btn outline small" id="pickRawGpt" type="button">选择目录</button>
+            </div>
+          </div>
+          <div class="raw-import-progress hidden" id="rawImportProgress">
+            <div class="raw-import-progress-header">
+              <span id="rawImportPhase">准备导入...</span>
+              <span id="rawImportProgressCount">正在统计消息...</span>
+            </div>
+            <div class="raw-import-progress-track">
+              <span id="rawImportProgressFill"></span>
+            </div>
+          </div>
+          <p class="raw-import-error hidden" id="rawImportError"></p>
+          <div class="modal-actions">
+            <button class="btn outline" id="closeRawImport" type="button">取消</button>
+            <button class="btn primary" id="rawImportStartBtn" type="button">开始导入</button>
+          </div>
+        </div>
+      </section>
+    `);
+
+    const claudeInput = state.elements.rawClaudeInput;
+    const gptInput = state.elements.rawGptInput;
+    claudeInput.onchange = () => {
+      state.rawImportClaudeFile = claudeInput.files?.[0] || null;
+      document.getElementById("rawClaudeFileName").textContent =
+        state.rawImportClaudeFile?.name || "未选择文件";
+    };
+    gptInput.onchange = () => {
+      state.rawImportGptFiles = Array.from(gptInput.files || [])
+        .filter((file) => file.name.toLowerCase().endsWith(".json"));
+      document.getElementById("rawGptFileName").textContent = state.rawImportGptFiles.length
+        ? `已选择 ${state.rawImportGptFiles.length} 个 JSON 文件`
+        : "未找到 JSON 文件";
+    };
+    document.getElementById("pickRawClaude").onclick = () => claudeInput.click();
+    document.getElementById("pickRawGpt").onclick = () => gptInput.click();
+    document.getElementById("rawImportStartBtn").onclick = startRawImport;
+    document.getElementById("closeRawImport").onclick = () => {
+      document.getElementById("rawImportOverlay")?.remove();
+    };
+  }
+
   async function deleteSource(sourceId) {
     const state = getState();
     const button = document.querySelector(`[data-delete-source="${sourceId}"]`);
@@ -388,6 +589,9 @@
     state.elements.homeBtn.addEventListener("click", showFileManager);
     state.elements.exportBtn.addEventListener("click", showExportView);
     state.elements.importFileBtn.addEventListener("click", () => state.elements.importFileInput.click());
+    state.elements.rawImportBtn.addEventListener("click", () => {
+      if (!getState().rawImportJobId) showRawImportPanel();
+    });
     state.elements.toggleCompletedBtn.addEventListener("click", async () => {
       state.showCompletedSources = !state.showCompletedSources;
       await showFileManager();

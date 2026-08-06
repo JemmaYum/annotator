@@ -9,6 +9,7 @@ from time import perf_counter
 from typing import Any
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import aiosqlite
@@ -47,8 +48,9 @@ class UpdateAnnotationRequest(BaseModel):
 
 class ArchiveAnnotationRequest(BaseModel):
     obsidian_dir: str
-    lmstudio_url: str
+    endpoint: str
     model_name: str
+    api_key: str = ""
 
 
 def _row_to_annotation(row: aiosqlite.Row) -> dict[str, Any]:
@@ -115,12 +117,20 @@ def _archive_date(timestamp: str | None) -> str:
 
 
 def _completion_endpoint(base_url: str) -> str:
-    url = (base_url or "http://localhost:1234").rstrip("/")
+    url = (base_url or "http://localhost:1234").strip().rstrip("/")
     if url.endswith("/v1/chat/completions"):
         return url
     if url.endswith("/v1"):
         return f"{url}/chat/completions"
-    return f"{url}/v1/chat/completions"
+    if url in {"http://localhost:1234", "http://127.0.0.1:1234", "http://localhost:11434", "http://127.0.0.1:11434"}:
+        return f"{url}/v1/chat/completions"
+    return url
+
+
+def _is_local_qwen_model(endpoint: str, model_name: str) -> bool:
+    hostname = (urlparse(endpoint).hostname or "").lower()
+    local_endpoint = hostname in {"localhost", "127.0.0.1", "::1"}
+    return local_endpoint and "qwen" in model_name.lower()
 
 
 def _parse_llm_json(content: str) -> dict[str, Any]:
@@ -134,9 +144,10 @@ def _parse_llm_json(content: str) -> dict[str, Any]:
     return {"topic": topic[:60], "tags": [str(tag) for tag in tags[:5] if str(tag).strip()]}
 
 
-def _call_lmstudio(
-    url: str,
+def _call_llm(
+    endpoint: str,
     model_name: str,
+    api_key: str,
     quote: str,
     note: str = "",
 ) -> dict[str, Any]:
@@ -157,26 +168,34 @@ def _call_lmstudio(
 
 只返回JSON：{{"topic": "...", "tags": ["...", "..."]}}
 """.strip()
-    body = json.dumps(
-        {
-            "model": model_name or "qwen-7b",
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "你只输出JSON，不思考，不解释，不加任何其他内容。",
-                },
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.2,
-            "max_tokens": 512,
-            "thinking": {"type": "disabled"},
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
+    model = model_name or "qwen-7b"
+    request_body = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": "你只输出JSON，不思考，不解释，不加任何其他内容。",
+            },
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 512,
+    }
+    if _is_local_qwen_model(endpoint, model):
+        request_body["thinking"] = {"type": "disabled"}
+
+    body = json.dumps(request_body, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
-        _completion_endpoint(url),
+        _completion_endpoint(endpoint),
         data=body,
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            **(
+                {"Authorization": f"Bearer {api_key.strip()}"}
+                if api_key.strip()
+                else {}
+            ),
+        },
         method="POST",
     )
 
@@ -490,9 +509,10 @@ async def _archive_annotation(
     metadata = {"topic": "待补充", "tags": []}
     try:
         metadata = await asyncio.to_thread(
-            _call_lmstudio,
-            payload.lmstudio_url,
+            _call_llm,
+            payload.endpoint,
             payload.model_name,
+            payload.api_key,
             quote,
             note,
         )
@@ -603,9 +623,10 @@ async def _archive_full_source(
     metadata = {"topic": "待补充", "tags": []}
     try:
         metadata = await asyncio.to_thread(
-            _call_lmstudio,
-            payload.lmstudio_url,
+            _call_llm,
+            payload.endpoint,
             payload.model_name,
+            payload.api_key,
             summary_text,
             "",
         )

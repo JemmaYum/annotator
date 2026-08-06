@@ -16,7 +16,8 @@ Annotator is a local FastAPI + SQLite + vanilla JavaScript app for annotating Ma
 - JSONL parsing accepts `text` with `text_clean` fallback. `role` takes priority for speaker detection, with `assistant`/`user` support and `chatgpt`/`claude`/`gpt` source compatibility. AI Markdown supports fenced code, inline code, bold, and italic rendering.
 - Archive settings are global `localStorage` values. Archive jobs run in the background and expose `/api/archive/status/{job_id}`. Incremental annotation archive uses `annotations.archived_at`, and successful archive actions update `sources.completed_at`.
 - Archive Markdown stores the user annotation in YAML `note`, omits the old note callout, and always includes empty `type` and `aliases` fields. Full-conversation archive uses one file and summarizes with one LLM call.
-- `_call_lmstudio` sends `thinking: {"type": "disabled"}`, `max_tokens: 512`, and a 60-second timeout. It uses a directive system prompt and writes persistent diagnostics to `logs/archive.log`, including raw responses on parse/shape failures.
+- `_call_llm` accepts an explicit endpoint, model, and request-scoped API key, sends `max_tokens: 512`, and uses a 60-second timeout. Add `Authorization: Bearer ...` only when a key is supplied. Never include API keys in logs, archive files, database fields, or error details. Send `thinking: {"type": "disabled"}` only for local Qwen endpoints; cloud/custom providers must not receive it. Keep persistent diagnostics in `logs/archive.log`, including raw responses on parse/shape failures.
+- Raw Claude/GPT import accepts one Claude JSON file plus multiple GPT export JSON files, merges them in memory through `core/raw_export_merger.py`, and imports the temporary normalized JSONL through `_import_jsonl()`. It must not depend on an absolute path outside this repository or leave merged output in the project root.
 
 The app is intentionally small and local-first. Avoid introducing a frontend build system, auth layer, external service, or background worker unless the user explicitly asks for that direction.
 
@@ -26,6 +27,7 @@ The app is intentionally small and local-first. Avoid introducing a frontend bui
 - `database.py`: SQLite database path and schema creation.
 - `core/md_parser.py`: Markdown-to-block parser.
 - `core/jsonl_parser.py`: JSONL conversation grouping and turn-to-block parser.
+- `core/raw_export_merger.py`: in-memory Claude/GPT raw export merger used by the upload pipeline.
 - `routers/sources.py`: uploaded Markdown/JSON import, paginated source listing, source deletion, completion state, reading progress.
 - `routers/annotations.py`: block retrieval, annotation CRUD, nested reply trees, export JSON, background Obsidian archive jobs and status.
 - `static/app.js`: global state, shared helpers, app bootstrap.
@@ -70,6 +72,8 @@ launch.bat
   - replies point to another annotation via `parent_id`
   - deleting a parent should delete the full reply subtree
 - Validate file imports defensively. The upload route accepts `.md`, `.jsonl`, and `.json`; never trust a client-provided path.
+- The raw upload route accepts multipart `claude_file` plus repeated `gpt_files` entries. GPT directory uploads may include relative filenames; use them only for selecting `conversations-*.json` / `conversations.json`, never as filesystem paths.
+- Keep raw import jobs in memory with phases `uploading`, `merging`, `importing`, `done` (or `error`) and expose stats through `/api/import/status/{job_id}`.
 - Preserve `source_type = "md" | "jsonl"`, `last_viewed_block_index`, `last_viewed_at`, and nullable `completed_at` on `sources`.
 - Preserve JSONL metadata fields on `blocks`: `speaker`, `message_timestamp`, `message_id`, `source`, `conversation_id`, `conversation_name`.
 - Preserve nullable `archived_at` on `annotations` and use it for incremental archive filtering.
@@ -91,7 +95,9 @@ launch.bat
 - Keep User and AI conversation bubbles left-aligned and full width; use background color to distinguish speakers. AI content may contain Markdown code fences and inline formatting.
 - Reading progress is saved on scroll via `/api/sources/{source_id}/progress` and restored after opening a source.
 - Archive settings live in `localStorage`.
+- LLM settings use `annotator.llmProvider`, `annotator.llmEndpoint`, `annotator.llmApiKey`, and `annotator.modelName`. The legacy `annotator.lmstudioUrl` value is read only for migration. Provider defaults are LM Studio, Ollama, OpenAI, and Custom.
 - Archive status is a persistent bottom status bar, not a blocking modal; users can navigate while jobs run.
+- Raw import uses a modal with a single-file Claude picker and `webkitdirectory` GPT picker. It polls the import status endpoint and reports conversation/message totals after completion.
 - After changing layout or highlight behavior, manually test selection, card placement, connector lines, and export.
 
 ## Validation Checklist
