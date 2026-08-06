@@ -4,7 +4,19 @@ This file gives future coding agents the local context needed to work on Annotat
 
 ## Project Snapshot
 
-Annotator is a local FastAPI + SQLite + vanilla JavaScript app for annotating Markdown source text. Users place `.md` files in `inbox/`, import them into SQLite, annotate selected spans in a browser UI, add nested replies, and export structured JSON grouped by source block.
+Annotator is a local FastAPI + SQLite + vanilla JavaScript app for annotating Markdown source text and JSONL LLM conversation exports. Users import `.md`, `.jsonl`, or `.json` files from the top toolbar, annotate selected spans in a browser UI, add nested replies, export structured JSON, and archive selected conversation snippets as Obsidian-ready Markdown. The `inbox/` folder remains available for manual use but is not rendered or polled by the UI.
+
+## Recent Update (2026-08-06)
+
+- Import is now driven by the top toolbar file picker (`.md`, `.jsonl`, `.json`); the inbox folder is no longer polled or rendered as a left panel.
+- The source list is full width, independently scrollable, paginated in batches of 50, and supports load-more without replacing existing items.
+- Sources track reading/viewed/completed state. The default list hides completed conversations; the toolbar can reveal them. Annotated sources have priority over viewed/unread styling.
+- Conversation view supports previous/next navigation within the active list filter, centered delete confirmation, manual completion, background annotation archive, and full-conversation archive.
+- Annotation capture accepts an empty note when a quote is selected. Highlights search the visible rendered text rather than slicing raw Markdown offsets; cross-block selection shows a toast and remains unsupported.
+- JSONL parsing accepts `text` with `text_clean` fallback. `role` takes priority for speaker detection, with `assistant`/`user` support and `chatgpt`/`claude`/`gpt` source compatibility. AI Markdown supports fenced code, inline code, bold, and italic rendering.
+- Archive settings are global `localStorage` values. Archive jobs run in the background and expose `/api/archive/status/{job_id}`. Incremental annotation archive uses `annotations.archived_at`, and successful archive actions update `sources.completed_at`.
+- Archive Markdown stores the user annotation in YAML `note`, omits the old note callout, and always includes empty `type` and `aliases` fields. Full-conversation archive uses one file and summarizes with one LLM call.
+- `_call_lmstudio` sends `thinking: {"type": "disabled"}`, `max_tokens: 512`, and a 60-second timeout. It uses a directive system prompt and writes persistent diagnostics to `logs/archive.log`, including raw responses on parse/shape failures.
 
 The app is intentionally small and local-first. Avoid introducing a frontend build system, auth layer, external service, or background worker unless the user explicitly asks for that direction.
 
@@ -13,8 +25,9 @@ The app is intentionally small and local-first. Avoid introducing a frontend bui
 - `main.py`: FastAPI app creation, lifespan DB initialization, router registration, static file mounting.
 - `database.py`: SQLite database path and schema creation.
 - `core/md_parser.py`: Markdown-to-block parser.
-- `routers/sources.py`: inbox listing, safe Markdown import, source listing.
-- `routers/annotations.py`: block retrieval, annotation CRUD, nested reply trees, export JSON.
+- `core/jsonl_parser.py`: JSONL conversation grouping and turn-to-block parser.
+- `routers/sources.py`: uploaded Markdown/JSON import, paginated source listing, source deletion, completion state, reading progress.
+- `routers/annotations.py`: block retrieval, annotation CRUD, nested reply trees, export JSON, background Obsidian archive jobs and status.
 - `static/app.js`: global state, shared helpers, app bootstrap.
 - `static/views.js`: file manager and annotation view orchestration.
 - `static/renderer.js`: source block rendering and text highlight markup.
@@ -42,7 +55,8 @@ launch.bat
 ## Data Rules
 
 - `data/` is ignored and stores local SQLite state.
-- `inbox/` is ignored and stores local Markdown inputs plus imported originals.
+- `inbox/` is ignored and may store local Markdown inputs or imported originals, but the normal UI flow uploads files directly.
+- JSONL imports are grouped by `conversation_id`; one JSONL file may create multiple source records.
 - Do not commit `data/annotator.db`, user Markdown files, `__pycache__/`, or `*.pyc`.
 - Imported source content is treated as immutable once written to the database. Editing the original file after import does not update existing blocks.
 
@@ -55,7 +69,11 @@ launch.bat
   - top-level annotations have `parent_id = NULL`
   - replies point to another annotation via `parent_id`
   - deleting a parent should delete the full reply subtree
-- Validate file imports defensively. `sources.py` currently only accepts plain `.md` filenames from `inbox/`, not paths.
+- Validate file imports defensively. The upload route accepts `.md`, `.jsonl`, and `.json`; never trust a client-provided path.
+- Preserve `source_type = "md" | "jsonl"`, `last_viewed_block_index`, `last_viewed_at`, and nullable `completed_at` on `sources`.
+- Preserve JSONL metadata fields on `blocks`: `speaker`, `message_timestamp`, `message_id`, `source`, `conversation_id`, `conversation_name`.
+- Preserve nullable `archived_at` on `annotations` and use it for incremental archive filtering.
+- LM Studio archive calls should use the OpenAI-compatible `/v1/chat/completions` endpoint with thinking disabled, `max_tokens: 512`, and a 60-second timeout. If the call fails, still write the Markdown archive with `topic: "待补充"` and empty tags, and keep persistent diagnostics in `logs/archive.log`.
 - Keep exported JSON stable unless the user explicitly asks to change downstream format.
 
 ## Frontend Conventions
@@ -69,6 +87,11 @@ launch.bat
   - line drawing in `Connectors`
   - scroll behavior in `Scroll`
 - Avoid adding package managers, bundlers, or framework code for small UI changes.
+- For JSONL sources, render block content inside chat bubbles while keeping `.block-content` as the selectable text container.
+- Keep User and AI conversation bubbles left-aligned and full width; use background color to distinguish speakers. AI content may contain Markdown code fences and inline formatting.
+- Reading progress is saved on scroll via `/api/sources/{source_id}/progress` and restored after opening a source.
+- Archive settings live in `localStorage`.
+- Archive status is a persistent bottom status bar, not a blocking modal; users can navigate while jobs run.
 - After changing layout or highlight behavior, manually test selection, card placement, connector lines, and export.
 
 ## Validation Checklist
@@ -77,20 +100,28 @@ Run at least:
 
 ```bash
 python -m compileall .
+node --check static/renderer.js
+node --check static/views.js
+node --check static/scroll.js
+node --check static/annotations.js
 ```
 
 For behavior changes, also start the app and manually verify:
 
 - inbox file appears
 - Markdown import succeeds
+- JSONL import groups conversations by `conversation_id`
 - source blocks render in order
 - text selection creates a top-level annotation
 - replies can be added
 - edit and delete work
 - connector lines align after scrolling
+- reading progress restores on reopen
+- archive writes a Markdown file even when LM Studio is unavailable
+- annotation archive omits the body callout when the note is empty and includes YAML `note`, `type`, and `aliases`
+- LM Studio request logs contain timing, fallback state, and raw response for parse failures
 - export JSON contains the expected nested structure
 
 ## Documentation Updates
 
-Update `README.md` when changing setup, launch behavior, API routes, database shape, import rules, export shape, or user-facing workflow.
-
+Update `README.md` when changing setup, launch behavior, API routes, database shape, import rules, JSONL shape, archive shape, export shape, or user-facing workflow.

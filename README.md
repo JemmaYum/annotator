@@ -1,17 +1,33 @@
 # Annotator
 
-Annotator 是一个本地运行的 Markdown 原文批注工具。它把 `inbox/` 中的 Markdown 文件导入 SQLite，按段落/标题切成 block，在浏览器里提供左侧原文阅读、右侧批注卡片、原文高亮和 SVG 连线，最后导出按原文块聚合的结构化 JSON，方便继续交给 AI 做角色记忆、阅读笔记或认知档案蒸馏。
+Annotator 是一个本地运行的 Markdown / JSONL 原文批注工具。它把 Markdown 文件或 LLM 对话 JSONL 导入 SQLite，按段落或对话轮次切成 block，在浏览器里提供原文阅读、批注卡片、原文高亮和 SVG 连线，最后导出结构化 JSON，或把选中的对话片段、整篇对话归档成 Obsidian-ready Markdown。
 
 ## 功能
 
-- 从 `inbox/` 导入 `.md` 原文，导入后自动移入 `inbox/imported/`
+- 支持导入 `.md` 原文、`.jsonl` 对话导出和 `.json` 对话文件；`inbox/` 可保留给手动管理
+- 通过顶部「导入文件」按钮直接选择 `.md`、`.jsonl` 或 `.json` 文件；`inbox/` 不再显示为左侧面板
 - 将 Markdown 按标题和空行切成稳定的文本块
-- 对选中文本创建批注，保存 quote、起止 offset 和批注内容
+- 将 JSONL 按 `conversation_id` 分组成多个对话文档，每轮消息渲染为聊天气泡
+- 对选中文本创建批注，支持仅保存 quote 的空批注，并按可见文本定位高亮
 - 对任意批注添加无限嵌套回复
 - 支持批注编辑、删除，以及删除时级联删除子回复
 - 在原文高亮与右侧批注卡片之间绘制连接线
+- 自动保存阅读进度，重新打开原文时回到上次位置；支持上一篇/下一篇对话导航
+- 对话列表支持分页、滚动加载、删除、未读/已读/有批注状态和完成隐藏
 - 导出适合后续 AI 处理的 JSON
+- 调用本地 LM Studio 为批注片段或整篇对话生成 topic/tags，并在后台写入 Obsidian Markdown
+- 支持全局归档设置、增量归档、重新归档、归档进度提示和失败重试
 - 可用 `launcher.py` / `launch.bat` 以本地 app 窗口方式启动
+
+## 今日更新（2026-08-06）
+
+- 修复 LM Studio 请求无上限导致的超时：请求固定 `max_tokens: 512`、超时 60 秒，并通过 `thinking: {"type": "disabled"}` 禁用 Qwen 思考输出。
+- 增加强制 JSON system prompt；归档请求成功、失败、耗时、quote 长度和 fallback 状态写入 `logs/archive.log`。JSON 解析失败时同时记录原始响应。
+- 归档设置改为全局 `localStorage` 配置：Obsidian 目录、LM Studio URL 和模型名只需设置一次。
+- 增加「归档本对话标注」和「归档整篇对话」两个后台归档入口；完成后自动隐藏对话，也可在顶部切换「显示已完成」或手动标记完成。
+- 归档 YAML 增加 `note`、`type`、`aliases` 字段；用户批注放入 `note`，正文不再生成空的 callout。
+- JSONL 支持 `text`，缺失时兼容 `text_clean`；`role` 优先决定 User/AI，兼容 `assistant`、`user`、`chatgpt`、`claude` 和 `gpt`。
+- 修复对话代码块渲染、选区高亮偏移、对话列表滚动和跨消息选取提示。
 
 ## 环境要求
 
@@ -37,13 +53,32 @@ http://localhost:8000
 
 ## 使用流程
 
-1. 把待批注的 `.md` 文件放进 `inbox/`。
-2. 打开应用，点击右上角「文件」。
-3. 在文件列表中点击「导入」。
-4. 导入完成后点击标题进入批注界面。
-5. 在左侧原文中选中文字，输入批注，按 `Ctrl+Enter` 或点击提交。
-6. 点击已有批注可添加回复。
-7. 点击右上角「导出」下载 JSON。
+1. 打开应用，点击顶部「导入文件」，选择 `.md`、`.jsonl` 或 `.json`。
+2. 导入完成后在列表中点击标题进入批注界面。
+3. 在单条消息中选中文字，输入批注（可留空），按 `Ctrl+Enter` 或点击提交。
+4. 点击已有批注可添加回复、重新归档或归档到 Obsidian。
+5. 在对话工具栏使用上一篇/下一篇、归档本对话标注、归档整篇或删除。
+6. 点击「导出」下载 JSON；归档设置在顶部设置按钮中统一维护。
+
+## JSONL 对话导入
+
+每行是一个对话 turn，例如：
+
+```json
+{
+  "source": "claude",
+  "conversation_id": "855df3e5-...",
+  "conversation_name": "智谱清言embedding集成配置",
+  "message_id": "019f2ac6-...",
+  "timestamp": "2026-07-04T01:37:32.127766Z",
+  "text_clean": "速度13k每秒，是没走代理吗",
+  "tags": {
+    "topic_domain": ["ai应用", "系统运维"]
+  }
+}
+```
+
+导入 `.jsonl` 时，同一个 `conversation_id` 会被存成一个 source；每个 turn 会被存成一个 block。字段优先使用 `role`：`assistant` 显示为 `AI`，`user` 显示为 `User`；没有 role 时，`claude`、`gpt`、`chatgpt` 显示为 `AI`，其它来源显示为 `User`。正文优先读取 `text`，并兼容旧格式的 `text_clean`。
 
 ## 项目结构
 
@@ -55,7 +90,8 @@ annotator/
 ├── launch.bat           # 启动 launcher.py
 ├── requirements.txt     # Python 依赖
 ├── core/
-│   └── md_parser.py     # Markdown 切块解析
+│   ├── md_parser.py     # Markdown 切块解析
+│   └── jsonl_parser.py  # JSONL 对话分组和 turn 切块
 ├── routers/
 │   ├── sources.py       # inbox 列表、原文导入、原文列表
 │   ├── annotations.py   # block 查询、批注增删改、JSON 导出
@@ -86,9 +122,9 @@ data/annotator.db
 
 表结构：
 
-- `sources`: 导入的原文文件记录
-- `blocks`: 原文切块结果
-- `annotations`: 顶层批注和嵌套回复，使用 `parent_id` 表示树结构
+- `sources`: 导入的原文/对话记录，包含 `source_type`、阅读进度、查看时间和完成时间
+- `blocks`: 原文切块或对话 turn，JSONL block 会额外保存 speaker、message id、timestamp、conversation metadata
+- `annotations`: 顶层批注和嵌套回复，使用 `parent_id` 表示树结构，并通过 `archived_at` 标记归档状态
 
 `data/` 和 `inbox/` 已在 `.gitignore` 中忽略。备份 `data/annotator.db` 即可备份本地所有导入内容和批注。
 
@@ -96,14 +132,33 @@ data/annotator.db
 
 主要接口：
 
-- `GET /api/inbox`: 列出 `inbox/` 中可导入的 Markdown 文件
-- `POST /api/sources/import`: 导入指定 Markdown 文件
-- `GET /api/sources`: 列出已导入原文
+- `POST /api/sources/import`: 直接上传并导入 Markdown / JSONL / JSON 文件
+- `GET /api/sources?offset=0&limit=50&show_completed=false`: 分页列出已导入原文
+- `DELETE /api/sources/{source_id}`: 删除 SQLite 中的对话、block 和批注，不删除原始文件
 - `GET /api/sources/{source_id}/blocks`: 获取原文 block 和对应批注树
+- `GET /api/sources/{source_id}/progress`: 读取阅读进度
+- `POST /api/sources/{source_id}/progress`: 保存阅读进度
+- `POST /api/sources/{source_id}/complete`: 标记对话完成
 - `POST /api/annotations`: 创建批注或回复
 - `PATCH /api/annotations/{annotation_id}`: 更新批注内容
 - `DELETE /api/annotations/{annotation_id}`: 删除批注及其子回复
+- `POST /api/annotations/{annotation_id}/archive`: 归档选中片段为 Obsidian Markdown
+- `POST /api/sources/{source_id}/archive`: 后台归档当前对话中尚未归档的批注
+- `POST /api/sources/{source_id}/archive_full`: 后台归档整篇对话为单个 Markdown
+- `GET /api/archive/status/{job_id}`: 查询后台归档进度
 - `GET /api/sources/{source_id}/export`: 导出结构化 JSON
+
+## Obsidian 归档
+
+在顶部设置中填写一次：
+
+- Obsidian 目录
+- LM Studio URL，默认 `http://localhost:1234`
+- 模型名，默认 `qwen-7b`
+
+前端会把这些设置保存到 `localStorage`，应用于所有对话。后端调用 OpenAI-compatible `/v1/chat/completions`，禁用 thinking 并让本地模型根据 quote 和用户 note 生成 `topic` 和 `tags`，再写入 `{sanitized_topic}.md`。每个归档任务在后台运行，前端通过状态栏显示进度；如果 LM Studio 请求失败，仍会写出文件，`topic` 为 `待补充`、`tags` 为空，并在 `logs/archive.log` 中记录错误和原始响应。
+
+归档文件的 YAML frontmatter 包含 `title`、`topic`、`tags`、`note`、`source_conversation`、`respondent`、`date`、`archived_at`、`type` 和 `aliases`。其中 `type` 和 `aliases` 默认为空，留给用户在 Obsidian 中补充；用户批注写入 `note`，正文只保留 quote 或完整对话内容。
 
 ## 导出格式
 
@@ -143,12 +198,17 @@ data/annotator.db
 - 新增 API 时优先放在 `routers/` 下，并在 `main.py` 中注册 router。
 - 修改数据库结构时同步更新 `database.py` 和本文档。
 - 修改 Markdown 切块规则时注意旧数据不会自动重切块；已经导入的原文内容以数据库为准。
+- 修改 JSONL 对话字段时同步更新 `core/jsonl_parser.py`、`routers/sources.py` 和聊天气泡渲染。
 
 ## 验证
 
 ```bash
 python -m compileall .
+node --check static/renderer.js
+node --check static/views.js
+node --check static/scroll.js
+node --check static/annotations.js
 python main.py
 ```
 
-启动后建议手动验证一次：导入 Markdown、创建顶层批注、创建回复、编辑、删除、导出。
+启动后建议手动验证一次：导入 Markdown、导入 JSONL、创建顶层批注、创建回复、编辑、删除、滚动进度恢复、导出、归档到 Obsidian。

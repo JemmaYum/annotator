@@ -5,7 +5,14 @@
     return window.AppState;
   }
 
-  function initRenderer() {}
+  function initRenderer() {
+    window.addEventListener("highlightjs-ready", () => {
+      const state = getState();
+      if (state.view === "reader" && state.currentSource?.source_type === "jsonl") {
+        window.Views?.renderAnnotationView();
+      }
+    });
+  }
 
   function getRootAnnotations() {
     return getState().blocks.flatMap((block) =>
@@ -45,52 +52,124 @@
     });
   }
 
-  function getHighlightRanges(block) {
+  function renderQuoteHighlights(block, html) {
     const state = getState();
-    let cursor = 0;
-    return block.annotations
-      .filter((annotation) =>
-        Number.isInteger(annotation.start_offset) &&
-        Number.isInteger(annotation.end_offset) &&
-        annotation.end_offset > annotation.start_offset
-      )
-      .map((annotation) => ({
-        id: annotation.id,
-        start: Math.max(0, annotation.start_offset),
-        end: Math.min(block.content.length, annotation.end_offset),
-        color: state.colorByAnnotationId.get(annotation.id) || "yellow",
-      }))
-      .sort((left, right) => left.start - right.start || left.end - right.end)
-      .map((range) => {
-        const start = Math.max(range.start, cursor);
-        const next = { ...range, start };
-        cursor = Math.max(cursor, range.end);
-        return next;
-      })
-      .filter((range) => range.end > range.start);
-  }
+    const template = document.createElement("template");
+    template.innerHTML = html;
 
-  function renderHighlightedContent(block) {
-    const { escapeHtml } = window.AppUtils;
-    const ranges = getHighlightRanges(block);
-    let cursor = 0;
-    let html = "";
+    block.annotations.forEach((annotation) => {
+      const quote = annotation.quote || "";
+      if (!quote) return;
 
-    ranges.forEach((range) => {
-      html += escapeHtml(block.content.slice(cursor, range.start));
-      html += `<mark class="${range.color}" data-annotation-id="${range.id}">${escapeHtml(block.content.slice(range.start, range.end))}</mark>`;
-      cursor = range.end;
+      const walker = document.createTreeWalker(template.content, window.NodeFilter.SHOW_TEXT);
+      const textNodes = [];
+      let visibleText = "";
+      let textNode;
+      while ((textNode = walker.nextNode())) {
+        if (textNode.parentElement?.closest("mark")) continue;
+        const start = visibleText.length;
+        visibleText += textNode.nodeValue;
+        textNodes.push({ node: textNode, start, end: visibleText.length });
+      }
+
+      const quoteStart = visibleText.indexOf(quote);
+      if (quoteStart < 0) return;
+      const quoteEnd = quoteStart + quote.length;
+      const startEntry = textNodes.find((entry) => quoteStart >= entry.start && quoteStart < entry.end);
+      const endEntry = textNodes.find((entry) => quoteEnd > entry.start && quoteEnd <= entry.end);
+      if (!startEntry || !endEntry) return;
+
+      const selectedEntries = textNodes.slice(
+        textNodes.indexOf(startEntry),
+        textNodes.indexOf(endEntry) + 1,
+      );
+      if (selectedEntries.some((entry) => entry.node.parentElement?.closest("pre, code"))) return;
+
+      const range = document.createRange();
+      range.setStart(startEntry.node, quoteStart - startEntry.start);
+      range.setEnd(endEntry.node, quoteEnd - endEntry.start);
+      const mark = document.createElement("mark");
+      mark.className = state.colorByAnnotationId.get(annotation.id) || "yellow";
+      mark.dataset.annotationId = annotation.id;
+      mark.appendChild(range.extractContents());
+      range.insertNode(mark);
     });
 
-    html += escapeHtml(block.content.slice(cursor));
-    return html;
+    return template.innerHTML;
+  }
+
+  function renderInlineMarkdown(text) {
+    const { escapeHtml } = window.AppUtils;
+    const codeSpans = [];
+    let html = escapeHtml(text).replace(/`([^`\n]+)`/g, (_, code) => {
+      const index = codeSpans.length;
+      codeSpans.push(`<code class="inline-code">${code}</code>`);
+      return `\u0000${index}\u0000`;
+    });
+
+    html = html
+      .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "<strong>$2</strong>")
+      .replace(/(^|[^\w*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+      .replace(/(^|[^\w_])_([^_\n]+)_/g, "$1<em>$2</em>");
+
+    return html.replace(/\u0000(\d+)\u0000/g, (_, index) => codeSpans[Number(index)]);
+  }
+
+  function renderFencedCode(language, code) {
+    const { escapeHtml } = window.AppUtils;
+    const normalizedLanguage = language.trim().toLowerCase();
+    let highlighted = escapeHtml(code);
+
+    if (window.hljs) {
+      try {
+        highlighted = normalizedLanguage && window.hljs.getLanguage(normalizedLanguage)
+          ? window.hljs.highlight(code, { language: normalizedLanguage }).value
+          : window.hljs.highlightAuto(code).value;
+      } catch (_) {
+        highlighted = escapeHtml(code);
+      }
+    }
+
+    const languageClass = normalizedLanguage
+      ? ` language-${escapeHtml(normalizedLanguage)}`
+      : "";
+    return `<pre><code class="hljs${languageClass}">${highlighted}</code></pre>`;
+  }
+
+  function renderMarkdownContent(content) {
+    const fencePattern = /```([^\n`]*)\n?([\s\S]*?)```/g;
+    let html = "";
+    let cursor = 0;
+    let match;
+
+    while ((match = fencePattern.exec(content)) !== null) {
+      html += renderInlineMarkdown(content.slice(cursor, match.index));
+      html += renderFencedCode(match[1], match[2]);
+      cursor = match.index + match[0].length;
+    }
+
+    return html + renderInlineMarkdown(content.slice(cursor));
   }
 
   function renderBlocks(blocks) {
     highlightAnnotations();
+    const state = getState();
+    const isJsonl = state.currentSource?.source_type === "jsonl";
+    const renderContent = (block) => {
+      const html = isJsonl && block.speaker === "AI"
+        ? renderMarkdownContent(block.content)
+        : window.AppUtils.escapeHtml(block.content);
+      return renderQuoteHighlights(block, html);
+    };
     return blocks.map((block) => `
-      <article class="block" data-block-id="${block.id}">
-        <div class="block-content" data-block-id="${block.id}">${renderHighlightedContent(block)}</div>
+      <article class="block ${isJsonl ? `chat-block ${block.speaker === "AI" ? "ai" : "user"}` : ""}" data-block-id="${block.id}" data-block-index="${block.block_index}">
+        ${isJsonl ? `
+          <div class="chat-meta">
+            <span class="speaker">${window.AppUtils.escapeHtml(block.speaker || "User")}</span>
+            <span>${window.AppUtils.escapeHtml(window.AppUtils.formatTime(block.message_timestamp) || block.message_timestamp || "")}</span>
+          </div>
+        ` : ""}
+        <div class="block-content ${isJsonl && block.speaker === "AI" ? "markdown-content" : ""}" data-block-id="${block.id}">${renderContent(block)}</div>
       </article>
     `).join("");
   }
