@@ -7,6 +7,8 @@
     <title>Annotator</title>
     <link rel="manifest" href="/static/manifest.json">
     <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/github-dark.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js" async onload="window.dispatchEvent(new Event('highlightjs-ready'))"></script>
     <script src="/renderer.js" defer></script>
     <script src="/annotations.js" defer></script>
     <script src="/positions.js" defer></script>
@@ -22,12 +24,26 @@
         <span class="current-title" id="currentTitle">文件管理</span>
       </div>
       <div class="nav-actions">
+        <button class="btn outline" id="settingsBtn" type="button">设置</button>
+        <button class="btn primary" id="importFileBtn" type="button">导入文件</button>
+        <button class="btn primary" id="rawImportBtn" type="button">导入原始导出</button>
+        <button class="btn outline" id="toggleCompletedBtn" type="button">显示已完成</button>
         <button class="btn outline" id="filesBtn" type="button">文件</button>
+        <button class="btn outline hidden" id="archiveFullConversationBtn" type="button">归档整篇对话</button>
+        <button class="btn primary hidden" id="archiveConversationBtn" type="button">归档本对话标注</button>
+        <button class="btn danger hidden" id="deleteConversationBtn" type="button">删除对话</button>
+        <button class="btn outline hidden" id="completeConversationBtn" type="button">标记完成</button>
+        <button class="btn outline hidden" id="previousConversationBtn" type="button">← 上一篇</button>
+        <span class="conversation-position hidden" id="conversationPosition">- / -</span>
+        <button class="btn outline hidden" id="nextConversationBtn" type="button">下一篇 →</button>
         <button class="btn primary" id="exportBtn" type="button" disabled>导出</button>
       </div>
     </nav>
 
     <main id="app" class="app-shell"></main>
+    <input id="importFileInput" type="file" accept=".jsonl,.json,.md" hidden>
+    <input id="rawClaudeInput" type="file" accept=".json" hidden>
+    <input id="rawGptInput" type="file" accept=".json" webkitdirectory directory multiple hidden>
     <svg class="connector-layer hidden" id="connectorLayer" aria-hidden="true"></svg>
     <div id="scrollbar-track" class="hidden" aria-hidden="true">
       <div id="scrollbar-thumb"></div>

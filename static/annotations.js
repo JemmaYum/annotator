@@ -23,6 +23,361 @@
     `;
   }
 
+  function showToast(message, isError = false) {
+    document.getElementById("appToast")?.remove();
+    document.body.insertAdjacentHTML("beforeend", `
+      <div class="toast ${isError ? "error" : ""}" id="appToast">${window.AppUtils.escapeHtml(message)}</div>
+    `);
+    window.setTimeout(() => document.getElementById("appToast")?.remove(), 3600);
+  }
+
+  const LLM_PROVIDER_DEFAULTS = {
+    lmstudio: {
+      endpoint: "http://localhost:1234/v1/chat/completions",
+      model: "qwen-7b",
+    },
+    ollama: {
+      endpoint: "http://localhost:11434/v1/chat/completions",
+      model: "qwen2.5:7b",
+    },
+    openai: {
+      endpoint: "https://api.openai.com/v1/chat/completions",
+      model: "gpt-4o",
+    },
+    custom: {
+      endpoint: "",
+      model: "qwen-7b",
+    },
+  };
+
+  function normalizeLegacyEndpoint(value) {
+    const endpoint = (value || "").trim().replace(/\/+$/, "");
+    if (!endpoint) return "";
+    if (endpoint.endsWith("/v1/chat/completions")) return endpoint;
+    if (endpoint.endsWith("/v1")) return `${endpoint}/chat/completions`;
+    return `${endpoint}/v1/chat/completions`;
+  }
+
+  function getArchiveSettings() {
+    const provider = localStorage.getItem("annotator.llmProvider") || "lmstudio";
+    const defaults = LLM_PROVIDER_DEFAULTS[provider] || LLM_PROVIDER_DEFAULTS.lmstudio;
+    const savedEndpoint = localStorage.getItem("annotator.llmEndpoint");
+    const legacyEndpoint = localStorage.getItem("annotator.lmstudioUrl");
+    return {
+      obsidianDir: localStorage.getItem("annotator.obsidianDir") || "",
+      provider: LLM_PROVIDER_DEFAULTS[provider] ? provider : "lmstudio",
+      endpoint: savedEndpoint
+        || (provider === "lmstudio" && legacyEndpoint
+          ? normalizeLegacyEndpoint(legacyEndpoint)
+          : defaults.endpoint),
+      apiKey: localStorage.getItem("annotator.llmApiKey") || "",
+      modelName: localStorage.getItem("annotator.modelName") || defaults.model,
+    };
+  }
+
+  function updateProviderFields(provider) {
+    const customEndpointField = document.getElementById("settingsCustomEndpointField");
+    const apiKeyField = document.getElementById("settingsApiKeyField");
+    const endpointInput = document.getElementById("settingsCustomEndpoint");
+    const isCustom = provider === "custom";
+    const isCloud = provider === "openai" || isCustom;
+    customEndpointField?.classList.toggle("hidden", !isCustom);
+    apiKeyField?.classList.toggle("hidden", !isCloud);
+    if (isCustom && endpointInput && !endpointInput.value.trim()) {
+      endpointInput.value = LLM_PROVIDER_DEFAULTS.custom.endpoint;
+    }
+  }
+
+  function showSettingsModal() {
+    const { escapeHtml } = window.AppUtils;
+    document.getElementById("settingsOverlay")?.remove();
+
+    const { obsidianDir, provider, endpoint, apiKey, modelName } = getArchiveSettings();
+
+    document.body.insertAdjacentHTML("beforeend", `
+      <section class="modal-backdrop" id="settingsOverlay" aria-modal="true" role="dialog">
+        <div class="archive-modal">
+          <h2>归档设置</h2>
+          <label>
+            <span>Obsidian 目录</span>
+            <input id="settingsObsidianDir" type="text" value="${escapeHtml(obsidianDir)}" placeholder="G:\\notes\\Inbox">
+          </label>
+          <label>
+            <span>LLM 提供商</span>
+            <select id="settingsProvider">
+              <option value="lmstudio" ${provider === "lmstudio" ? "selected" : ""}>LM Studio（本地）</option>
+              <option value="ollama" ${provider === "ollama" ? "selected" : ""}>Ollama（本地）</option>
+              <option value="openai" ${provider === "openai" ? "selected" : ""}>OpenAI</option>
+              <option value="custom" ${provider === "custom" ? "selected" : ""}>Custom</option>
+            </select>
+          </label>
+          <label id="settingsCustomEndpointField" class="${provider === "custom" ? "" : "hidden"}">
+            <span>完整 Endpoint URL</span>
+            <input id="settingsCustomEndpoint" type="url" value="${escapeHtml(endpoint)}" placeholder="https://example.com/v1/chat/completions">
+          </label>
+          <label id="settingsApiKeyField" class="${provider === "openai" || provider === "custom" ? "" : "hidden"}">
+            <span>API Key</span>
+            <input id="settingsApiKey" type="password" value="${escapeHtml(apiKey)}" autocomplete="off" placeholder="不会写入服务端日志">
+          </label>
+          <label>
+            <span>模型名</span>
+            <input id="settingsModelName" type="text" value="${escapeHtml(modelName)}">
+          </label>
+          <div class="modal-actions">
+            <button class="btn outline" data-close-settings type="button">取消</button>
+            <button class="btn primary" data-save-settings type="button">保存</button>
+          </div>
+        </div>
+      </section>
+    `);
+    document.getElementById("settingsProvider")?.addEventListener("change", (event) => {
+      const nextProvider = event.target.value;
+      const defaults = LLM_PROVIDER_DEFAULTS[nextProvider] || LLM_PROVIDER_DEFAULTS.lmstudio;
+      const endpointInput = document.getElementById("settingsCustomEndpoint");
+      const modelInput = document.getElementById("settingsModelName");
+      if (nextProvider !== "custom" && endpointInput) endpointInput.value = defaults.endpoint;
+      if (modelInput && !modelInput.value.trim()) modelInput.value = defaults.model;
+      updateProviderFields(nextProvider);
+    });
+    document.getElementById("settingsObsidianDir")?.focus();
+  }
+
+  function closeSettingsModal() {
+    document.getElementById("settingsOverlay")?.remove();
+  }
+
+  function saveArchiveSettings() {
+    const obsidianDir = document.getElementById("settingsObsidianDir")?.value.trim() || "";
+    const provider = document.getElementById("settingsProvider")?.value || "lmstudio";
+    const defaults = LLM_PROVIDER_DEFAULTS[provider] || LLM_PROVIDER_DEFAULTS.lmstudio;
+    const endpoint = provider === "custom"
+      ? document.getElementById("settingsCustomEndpoint")?.value.trim() || ""
+      : defaults.endpoint;
+    const apiKey = provider === "openai" || provider === "custom"
+      ? document.getElementById("settingsApiKey")?.value.trim() || ""
+      : "";
+    const modelName = document.getElementById("settingsModelName")?.value.trim() || "qwen-7b";
+
+    if (!obsidianDir) {
+      showToast("请填写 Obsidian 目录", true);
+      return false;
+    }
+    if (!endpoint) {
+      showToast("请填写完整 Endpoint URL", true);
+      return false;
+    }
+    if (!modelName) {
+      showToast("请填写模型名", true);
+      return false;
+    }
+
+    localStorage.setItem("annotator.obsidianDir", obsidianDir);
+    localStorage.setItem("annotator.llmProvider", provider);
+    localStorage.setItem("annotator.llmEndpoint", endpoint);
+    localStorage.setItem("annotator.llmApiKey", apiKey);
+    localStorage.setItem("annotator.modelName", modelName);
+    if (provider === "lmstudio") localStorage.setItem("annotator.lmstudioUrl", endpoint);
+    closeSettingsModal();
+    showToast("归档设置已保存");
+    return true;
+  }
+
+  function requireArchiveSettings() {
+    const settings = getArchiveSettings();
+    if (!settings.obsidianDir.trim()) {
+      showSettingsModal();
+      throw new Error("请先设置 Obsidian 目录");
+    }
+    if (!settings.endpoint || !settings.modelName) {
+      showSettingsModal();
+      throw new Error("请先完善 LLM 归档设置");
+    }
+    return settings;
+  }
+
+  function archiveRequestBody(settings) {
+    return {
+      obsidian_dir: settings.obsidianDir,
+      endpoint: settings.endpoint,
+      model_name: settings.modelName,
+      api_key: settings.apiKey,
+    };
+  }
+
+  async function archiveAnnotation(annotationId, { notify = true } = {}) {
+    const settings = requireArchiveSettings();
+    const button = document.querySelector(
+      `[data-archive="${annotationId}"], [data-rearchive="${annotationId}"]`
+    );
+
+    if (button) {
+      button.disabled = true;
+      button.textContent = "归档中...";
+    }
+    try {
+      const result = await window.AppUtils.api(`/api/annotations/${annotationId}/archive`, {
+        method: "POST",
+        body: JSON.stringify(archiveRequestBody(settings)),
+      });
+      if (notify) showToast(`已归档：${result.filepath}`);
+      return result;
+    } catch (error) {
+      if (notify) showToast(error.message || "归档失败", true);
+      throw error;
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  function collectAnnotations() {
+    const annotations = [];
+    const visit = (annotation) => {
+      annotations.push(annotation);
+      annotation.replies.forEach(visit);
+    };
+    getState().blocks.forEach((block) => block.annotations.forEach(visit));
+    return annotations;
+  }
+
+  async function archiveCurrentConversation() {
+    const state = getState();
+    if (!state.currentSource) return;
+    await archiveCurrentConversationForSource(state.currentSource.id);
+  }
+
+  async function archiveFullConversation() {
+    const state = getState();
+    if (!state.currentSource) return;
+    await archiveFullConversationForSource(state.currentSource.id);
+  }
+
+  async function archiveFullConversationForSource(sourceId) {
+    let settings;
+    try {
+      settings = requireArchiveSettings();
+    } catch (error) {
+      showToast(error.message, true);
+      return;
+    }
+
+    try {
+      const result = await window.AppUtils.api(`/api/sources/${sourceId}/archive_full`, {
+        method: "POST",
+        body: JSON.stringify(archiveRequestBody(settings)),
+      });
+      startArchiveStatusPolling(result.job_id, sourceId, { mode: "full", showFilepath: true });
+    } catch (error) {
+      showToast(error.message || "无法启动整篇归档", true);
+    }
+  }
+
+  async function archiveCurrentConversationForSource(sourceId) {
+    const state = getState();
+    const isCurrentConversation = state.currentSourceId === sourceId;
+    const pending = isCurrentConversation
+      ? collectAnnotations().filter((annotation) => !annotation.archived_at)
+      : null;
+    if (pending && !pending.length) {
+      showToast("本对话没有待归档标注");
+      return;
+    }
+
+    let settings;
+    try {
+      settings = requireArchiveSettings();
+    } catch (error) {
+      showToast(error.message, true);
+      return;
+    }
+
+    try {
+      const result = await window.AppUtils.api(`/api/sources/${sourceId}/archive`, {
+        method: "POST",
+        body: JSON.stringify(archiveRequestBody(settings)),
+      });
+      startArchiveStatusPolling(result.job_id, sourceId);
+    } catch (error) {
+      showToast(error.message || "无法启动归档", true);
+    }
+  }
+
+  function clearArchiveStatus({ remove = true } = {}) {
+    const state = getState();
+    if (state.archiveJob?.pollTimer) window.clearInterval(state.archiveJob.pollTimer);
+    state.archiveJob = null;
+    if (remove) document.getElementById("archiveJobStatus")?.remove();
+  }
+
+  function renderArchiveStatus(status, sourceId, mode = "annotations") {
+    const total = status.total || 0;
+    const finished = status.completed + status.failed;
+    const progress = total ? Math.min(100, (finished / total) * 100) : 100;
+    const statusBar = document.getElementById("archiveJobStatus");
+    const message = status.done
+      ? status.failed
+        ? `归档完成，${status.completed} 条成功，${status.failed} 条失败`
+        : `✓ 归档完成：${status.completed} 条成功`
+      : `归档进行中：${finished} / ${total} 完成`;
+    const actions = status.done && status.failed
+      ? `<button class="btn small" data-retry-archive="${sourceId}" data-archive-mode="${mode}" type="button">重试</button>`
+      : "";
+    const close = status.done ? '<button class="archive-status-close" data-dismiss-archive-status type="button" aria-label="关闭">×</button>' : "";
+    const markup = `
+      <div class="archive-job-copy">
+        <span>${window.AppUtils.escapeHtml(message)}</span>
+        <div class="archive-job-progress" aria-hidden="true"><span style="width:${progress}%"></span></div>
+      </div>
+      <div class="archive-job-actions">${actions}${close}</div>
+    `;
+
+    if (statusBar) {
+      statusBar.innerHTML = markup;
+    } else {
+      document.body.insertAdjacentHTML("beforeend", `<aside class="archive-job-status" id="archiveJobStatus">${markup}</aside>`);
+    }
+  }
+
+  async function pollArchiveStatus(jobId, sourceId) {
+    const state = getState();
+    if (state.archiveJob?.jobId !== jobId) return;
+
+    try {
+      const status = await window.AppUtils.api(`/api/archive/status/${jobId}`);
+      const job = state.archiveJob;
+      renderArchiveStatus(status, sourceId, job?.mode);
+      if (!status.done) return;
+
+      if (state.currentSourceId === sourceId) await window.Views.refreshAnnotationView();
+      if (!status.failed && job?.showFilepath && status.filepath) {
+        showToast(`已归档：${status.filepath}`);
+      }
+      clearArchiveStatus({ remove: false });
+      if (!status.failed) window.setTimeout(() => document.getElementById("archiveJobStatus")?.remove(), 4200);
+    } catch (error) {
+      renderArchiveStatus({ total: 0, completed: 0, failed: 1, done: true }, sourceId, state.archiveJob?.mode);
+      clearArchiveStatus({ remove: false });
+    }
+  }
+
+  function startArchiveStatusPolling(jobId, sourceId, options = {}) {
+    clearArchiveStatus();
+    const state = getState();
+    state.archiveJob = { jobId, sourceId, pollTimer: null, mode: "annotations", ...options };
+    renderArchiveStatus({ total: 0, completed: 0, failed: 0, done: false }, sourceId, state.archiveJob.mode);
+    pollArchiveStatus(jobId, sourceId);
+    state.archiveJob.pollTimer = window.setInterval(() => pollArchiveStatus(jobId, sourceId), 1000);
+  }
+
+  function renderArchiveAction(annotation) {
+    if (annotation.archived_at) {
+      return `
+        <span class="archive-status" title="${window.AppUtils.escapeHtml(annotation.archived_at)}">✓ 已归档</span>
+        <button data-rearchive="${annotation.id}" type="button">重新归档</button>
+      `;
+    }
+    return `<button data-archive="${annotation.id}" type="button">归档</button>`;
+  }
+
   function renderCard(annotation, block, depth = 0, color = null) {
     const state = getState();
     const { escapeHtml, formatTime } = window.AppUtils;
@@ -37,6 +392,7 @@
             <span class="time">${escapeHtml(formatTime(annotation.created_at))}</span>
             <div class="actions">
               <button data-reply="${annotation.id}" type="button">回复</button>
+              ${renderArchiveAction(annotation)}
               <button data-edit="${annotation.id}" type="button">编辑</button>
               <button data-delete="${annotation.id}" type="button">删除</button>
             </div>
@@ -56,6 +412,7 @@
           <span class="time">${escapeHtml(formatTime(annotation.created_at))}</span>
           <div class="actions">
             <button data-reply="${annotation.id}" type="button">回复</button>
+            ${renderArchiveAction(annotation)}
             <button data-edit="${annotation.id}" type="button">编辑</button>
             <button data-delete="${annotation.id}" type="button">删除</button>
           </div>
@@ -103,8 +460,6 @@
       source_id: state.currentSource.id,
       block_id: blockId,
       parent_id: annotationId,
-      start_offset: null,
-      end_offset: null,
       quote: null,
       content,
     });
@@ -131,28 +486,24 @@
     const range = selection.getRangeAt(0);
     const startBlock = getBlockContentElementFromNode(range.startContainer);
     const endBlock = getBlockContentElementFromNode(range.endContainer);
+    if (startBlock && endBlock && startBlock !== endBlock) {
+      showToast("暂不支持跨消息选取，请在单条消息内选择");
+      return null;
+    }
     if (!startBlock || startBlock !== endBlock) return null;
 
     const blockId = Number(startBlock.dataset.blockId);
     const block = state.blocks.find((item) => item.id === blockId);
     if (!block || !state.currentSource) return null;
 
-    const before = range.cloneRange();
-    before.selectNodeContents(startBlock);
-    before.setEnd(range.startContainer, range.startOffset);
-
     const selectedText = selection.toString();
-    const startOffset = before.toString().length;
-    const endOffset = startOffset + selectedText.length;
-    if (endOffset <= startOffset) return null;
+    if (!selectedText) return null;
 
     return {
       source_id: state.currentSource.id,
       block_id: blockId,
       parent_id: null,
-      start_offset: startOffset,
-      end_offset: endOffset,
-      quote: block.content.slice(startOffset, endOffset),
+      quote: selectedText,
       rect: range.getBoundingClientRect(),
     };
   }
@@ -186,7 +537,7 @@
   async function submitSelectedAnnotation() {
     const state = getState();
     const content = state.elements.selectionContent.value.trim();
-    if (!state.pendingSelection || !content) return;
+    if (!state.pendingSelection) return;
 
     const { rect, ...payload } = state.pendingSelection;
     await addAnnotation({ ...payload, content });
@@ -215,6 +566,9 @@
   function initAnnotations() {
     const state = getState();
     state.elements.submitSelection.addEventListener("click", submitSelectedAnnotation);
+    state.elements.settingsBtn.addEventListener("click", showSettingsModal);
+    state.elements.archiveFullConversationBtn.addEventListener("click", archiveFullConversation);
+    state.elements.archiveConversationBtn.addEventListener("click", archiveCurrentConversation);
     state.elements.selectionContent.addEventListener("keydown", async (event) => {
       if (event.key === "Enter" && event.ctrlKey) {
         event.preventDefault();
@@ -244,6 +598,24 @@
         return;
       }
 
+      const archiveId = target.dataset.archive;
+      if (archiveId) {
+        try {
+          await archiveAnnotation(Number(archiveId));
+          await window.Views.refreshAnnotationView();
+        } catch (_) {}
+        return;
+      }
+
+      const rearchiveId = target.dataset.rearchive;
+      if (rearchiveId) {
+        try {
+          await archiveAnnotation(Number(rearchiveId));
+          await window.Views.refreshAnnotationView();
+        } catch (_) {}
+        return;
+      }
+
       const editId = target.dataset.edit;
       if (editId) {
         const annotation = state.annotationMap.get(Number(editId));
@@ -260,6 +632,35 @@
 
       const cardId = target.dataset.annotationCard || target.dataset.replyCard;
       if (cardId) scrollToHighlight(Number(cardId));
+    });
+
+    document.addEventListener("click", async (event) => {
+      const target = event.target.closest("button");
+      if (!target) return;
+
+      if (target.dataset.saveSettings !== undefined) {
+        saveArchiveSettings();
+        return;
+      }
+
+      if (target.dataset.closeSettings !== undefined) {
+        closeSettingsModal();
+        return;
+      }
+
+      if (target.dataset.dismissArchiveStatus !== undefined) {
+        clearArchiveStatus();
+        return;
+      }
+
+      const retrySourceId = target.dataset.retryArchive;
+      if (retrySourceId) {
+        if (target.dataset.archiveMode === "full") {
+          await archiveFullConversationForSource(Number(retrySourceId));
+        } else {
+          await archiveCurrentConversationForSource(Number(retrySourceId));
+        }
+      }
     });
 
     state.elements.app.addEventListener("keydown", async (event) => {
@@ -293,6 +694,7 @@
       if (event.key !== "Escape") return;
       hidePopover();
       document.getElementById("exportOverlay")?.remove();
+      closeSettingsModal();
       if (state.view === "reader") {
         window.Connectors.showConnectors();
         window.Views.scheduleLayout();
@@ -310,5 +712,7 @@
     openReplyBox,
     hidePopover,
     scrollToAnnotation,
+    showSettingsModal,
+    showToast,
   };
 })();

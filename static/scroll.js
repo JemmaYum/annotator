@@ -1,6 +1,9 @@
 (function () {
   let rafPending = false;
   let isDraggingScrollbar = false;
+  let progressTimer = null;
+  let lastSavedSourceId = null;
+  let lastSavedBlockIndex = null;
 
   function getState() {
     return window.AppState;
@@ -49,6 +52,54 @@
     leftPanel.scrollTop = ratio * (leftPanel.scrollHeight - leftPanel.clientHeight);
   }
 
+  function currentVisibleBlockIndex() {
+    const state = getState();
+    const leftPanel = state.leftPanel;
+    if (!leftPanel) return null;
+
+    const panelRect = leftPanel.getBoundingClientRect();
+    const blocks = Array.from(leftPanel.querySelectorAll(".block"));
+    let best = null;
+    let bestDistance = Number.POSITIVE_INFINITY;
+
+    blocks.forEach((block) => {
+      const rect = block.getBoundingClientRect();
+      if (rect.bottom < panelRect.top || rect.top > panelRect.bottom) return;
+
+      const distance = Math.abs(rect.top - panelRect.top - 24);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = Number(block.dataset.blockIndex);
+      }
+    });
+
+    return Number.isInteger(best) ? best : null;
+  }
+
+  function scheduleProgressSave() {
+    const state = getState();
+    if (!state.currentSourceId) return;
+
+    const sourceId = state.currentSourceId;
+    const blockIndex = currentVisibleBlockIndex();
+    if (!Number.isInteger(blockIndex)) return;
+    if (lastSavedSourceId === sourceId && lastSavedBlockIndex === blockIndex) return;
+
+    window.clearTimeout(progressTimer);
+    progressTimer = window.setTimeout(async () => {
+      try {
+        await window.AppUtils.api(`/api/sources/${sourceId}/progress`, {
+          method: "POST",
+          body: JSON.stringify({ last_viewed_block_index: blockIndex }),
+        });
+        lastSavedSourceId = sourceId;
+        lastSavedBlockIndex = blockIndex;
+      } catch (error) {
+        console.error("Failed to save reading progress", error);
+      }
+    }, 500);
+  }
+
   function initReaderScroll() {
     const state = getState();
     const leftPanel = state.leftPanel;
@@ -62,6 +113,7 @@
         window.Positions.repositionAll();
         window.Connectors.redrawAll();
         updateScrollbar();
+        scheduleProgressSave();
         rafPending = false;
       });
     });
@@ -105,5 +157,6 @@
     initReaderScroll,
     updateScrollbar,
     showScrollbar,
+    scheduleProgressSave,
   };
 })();
